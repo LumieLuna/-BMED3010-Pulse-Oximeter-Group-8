@@ -21,6 +21,7 @@ A clean, timestamped way to find out whether the "not a PPG signal" problem come
 | Viewer | `tools\ppg_view.py` | Plots the CSV, filters it, finds pulse peaks and prints a verdict. |
 | Demo data | `tools\make_demo_logs.py` | Makes FAKE logs so you can test the viewer without hardware. |
 | Live website | `web\server.py` (+ `web\dsp.py`, `web\static\`) | Real-time page in Chrome: BPM, SpO2 (uncalibrated), status, battery, IR/Red pulse, movement. See **Part F**. |
+| OLED (W5) | `firmware\ppg_logger\oled_ui.h` | BPM / SpO2 / status on the 128x64 OLED; the PC sends the values back over Bluetooth. See **Part G**. |
 
 Everything here is new. The teammates' `PulseOximeter-main` and Erica's folder are not modified.
 
@@ -342,10 +343,92 @@ Measured on the forehead (above the right eyebrow): AC/DC only about 0.17 % (fin
 
 ---
 
+## Part G - OLED on the device (W5: BPM, SpO2, status on the 128x64 screen)
+
+The small OLED on the helmet unit shows **heart rate (BPM)**, **SpO2 (uncalibrated, marked `*`)** and the **signal status** (`STABLE`, `ACQUIRING`, `MOTION`, `NO CONTACT`, `WEAK SIGNAL`, ...). No battery, no waveform.
+
+```
+ PC:  server.py (dsp.py computes BPM / SpO2 / status)
+        |  one short line, 1-2 times per second:  O,74,98,3,0\n   (Bluetooth UART RX)
+        v
+ XIAO nRF52840:  oled_ui.h reads the line and draws it  ->  OLED (SSD1309, I2C D4/D5)
+```
+
+**Important: the PC must be running `server.py` for the numbers.** The board does NOT compute BPM / SpO2 itself; it only displays what the PC sends back. This keeps the validated algorithm (`dsp.py`) as the single source of truth (the plan's alternative, porting it to C++ for stand-alone use, is a possible later step). Without the PC the OLED shows `NO PC LINK`.
+
+Screen layout (128 x 64 pixels):
+```
+   BPM   |  SpO2 %*          <- small labels (* = uncalibrated; "HOLD" = last valid value, not updating)
+   74    |   98              <- big numbers (two bars "--" when there is no value)
+ [ STABLE ]                  <- status bar: outlined = OK, filled white with dark text = needs attention
+```
+
+### G1. Wiring (the OLED shares the I2C bus with the MAX30102)
+Both devices are wired in PARALLEL to the same two XIAO pins. Unplug USB and battery while you wire.
+
+| OLED module (yy_m242oled) | XIAO nRF52840 | Shared with |
+|---|---|---|
+| GND | GND | MAX30102 GND |
+| VCC / VDD | 3V3 | MAX30102 VIN |
+| SDA | **D4** (SDA) | MAX30102 SDA |
+| SCL | **D5** (SCL) | MAX30102 SCL |
+
+1. On the perf board find the existing MAX30102 wires on **D4** (SDA), **D5** (SCL), **3V3** and **GND**.
+2. Connect the OLED's **SDA** to the same **D4** line (same pad or rail; do NOT cut or move the MAX30102 wire).
+3. Connect the OLED's **SCL** to the same **D5** line.
+4. Connect the OLED's **VCC** to **3V3** and its **GND** to **GND**.
+5. Do not add extra pull-up resistors: the MAX30102 board and the OLED module normally have their own.
+6. Address jumper on the module (`0x78` / `0x7A`): leave it on `0x78` (= `0x3C`). The firmware also tries `0x3D`. If the module has `RES` / `CS` / `DC` pins (7-pin SPI-style module), it is set for SPI and its back needs the I2C resistor setting (see its data sheet); this guide assumes it is used as an I2C module (UNVERIFIED for your exact module).
+7. Check twice: no short between 3V3 and GND, SDA and SCL not swapped.
+
+Bus addresses: MAX30102 `0x57`, OLED `0x3C`, on-board IMU `0x6A` (no collision).
+
+### G2. Install the library (once)
+Arduino IDE > Sketch > Include Library > Manage Libraries > search **U8g2** (by *oliver*) > Install. (This PC already has U8g2 2.36.19; the firmware was compiled against it.)
+### G3. Flash
+1. Close the Serial Monitor and any `server.py` / `ppg_capture.py` window.
+2. Open `PPG\firmware\ppg_logger\ppg_logger.ino`. The Arduino IDE shows the new file `oled_ui.h` as a second tab (it must stay in the same folder).
+3. Tools > Board > Seeed nRF52 Boards > **Seeed XIAO nRF52840 Sense** (the Plus variant is also fine). `BLEUart bleuart(1024);` stays as it is.
+4. Verify, then Upload (double-click RESET if the port disappears, as in F3).
+5. Serial Monitor at 115200 baud: you should see `MAX3010x: OK`, then `OLED: OK (SSD1309 128x64)`, and every 5 s a line such as
+   `OLED: ok=1 frames=3 rx_lines=0 rx_bad=0 max_page_us=3900`. Right after boot the OLED shows `NO PC LINK`.
+   - `max_page_us` is the longest single I2C transfer to the screen (one 128-byte page). Expect a few thousand microseconds; the sensor FIFO tolerates about 300 000 us.
+6. Close the Serial Monitor, then start the server as in F4: `python PPG\web\server.py`. Within about a second of `CONNECTED` the OLED shows `ACQUIRING`, then `STABLE` with BPM and SpO2 when the sensor sits on the forehead.
+
+If the OLED stays blank or garbled:
+- Serial says `OLED: NOT FOUND` -> check SDA / SCL / 3V3 / GND, the soldering, and that the module is used as I2C.
+- Serial says `OLED: OK` but the screen is blank, shifted, or has a dark line -> in `oled_ui.h` change `U8G2_SSD1309_128X64_NONAME0_F_HW_I2C` to `U8G2_SSD1309_128X64_NONAME2_F_HW_I2C` (fallback init sequence, same chip) and re-flash.
+- The MAX30102 stops working after adding the OLED (`MAX3010x: NOT FOUND`) -> wiring / pull-up problem on the shared bus; disconnect the OLED to confirm.
+
+### G4. How the PPG sampling is protected (and what to verify)
+- The screen is redrawn at most **2 times per second** and only when a value or the status changed (plus a refresh every 5 s).
+- A frame (1024 bytes) is sent **one 128-byte page per `loop()` pass** (8 passes) and `loop()` drains the MAX30102 FIFO on every pass, so the sensor waits at most one page transfer (a few ms) while its FIFO holds about 300 ms.
+- U8g2 uses 400 kHz, the same clock as the MAX30102. The BLE side is unchanged (`bleuart(1024)`, same batching); the PC writes about 14 bytes once a second to the RX characteristic.
+
+**Please check on the real board** (the agent could not): run `python PPG\web\server.py` for 2-3 minutes with the OLED connected and compare the 5-second console lines with a run without the OLED:
+- `samples/s` about 100 (fs about 104), `lost` stays 0 or hardly grows, `bad` stays 0 or hardly grows, BPM / status as before.
+- The OLED shows the same BPM / SpO2 / status as the page (`MOTION ARTIFACT` is shortened to `MOTION`).
+If `lost` grows clearly faster than without the OLED: raise `OLED_MIN_INTERVAL_MS` (for example 1000) in `oled_ui.h`, or compare with `OLED_BUS_HZ = 100000`.
+
+### G5. Test without the board
+`python PPG\web\test_oled.py` checks the line sent to the board (all status words, at most 2 lines per second, 14 bytes, status codes identical to `oled_ui.h`) against a replay of a real recording.
+
+### G6. Troubleshooting (OLED)
+| Symptom | What to try |
+|---|---|
+| `NO PC LINK` on the OLED | `server.py` is not running / not connected. The board shows this after 4 s without a line; the numbers need the PC. |
+| `NO SENSOR` | The MAX30102 is not found (wiring), see B2. |
+| Console: `OLED write failed` | Windows could not write to the UART RX characteristic. The PPG stream is not affected. Restart `server.py`; if it repeats, send me the message. |
+| `rx_lines=0` stays 0 while the website works | The writes do not arrive. Check that `server.py` printed `CONNECTED` and that no other app holds the board. |
+| `rx_bad` grows | Lines were cut or garbled; harmless (the next line replaces it). |
+
+---
+
 ## Settings you may want to change
 
 | Where | Name | Meaning |
 |---|---|---|
+| `oled_ui.h` | `OLED_MIN_INTERVAL_MS`, `OLED_REFRESH_MS`, `OLED_BUS_HZ`, `OLED_CONTRAST` | OLED redraw limit (500 ms = 2 Hz), forced refresh (5 s), I2C clock (400 kHz), brightness. See Part G. |
 | `ppg_logger.ino` | `LED_CURRENT_IR`, `LED_CURRENT_RED` | LED brightness, `0x00`-`0xFF` (about 0.2 mA per step). Defaults for the FOREHEAD: IR `0x3F`, Red `0x7F`. See F3b. |
 | `ppg_logger.ino` | `SAMPLE_RATE`, `PULSE_WIDTH`, `ADC_RANGE` | Sensor setup (100 Hz, 411 us = 18-bit, 16384 nA). If you change the sample rate, also pass `--fs` to the viewer. |
 | `ppg_logger.ino` | `SERIAL_PLOTTER_FORMAT` | `true` = Serial Plotter format, `false` = CSV lines. |
@@ -362,5 +445,6 @@ Measured on the forehead (above the right eyebrow): AC/DC only about 0.17 % (fin
 - If the Bluetooth link drops, the firmware keeps sampling and the PC sees the gap in `count`.
 - The verdict thresholds (IR DC 20000, AC/DC 0.1%, pulse band 0.8-2.5 Hz, 30% band share, motion 100 mg) are heuristics and may need tuning after the first real recordings.
 - SpO2 uses the placeholder `110 - 25R` and is UNCALIBRATED. No reference oximeter has been used.
-- Next steps in `AGENT_PLAN.md`: Phase 5 (OLED on the device) only after a clean PPG is recorded; Phase 6 (reconnect to the teammates' app) is optional.
+- OLED (Part G): compiled by the agent with arduino-cli (it builds), but the real screen, the I2C timing with the OLED on the bus and the BLE write from Windows to the board were NOT tested on hardware. The OLED needs the PC running `server.py`.
+- Next steps in `AGENT_PLAN.md`: Phase 6 (reconnect to the teammates' app) is optional.
 

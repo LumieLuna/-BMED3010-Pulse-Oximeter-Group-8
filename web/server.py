@@ -47,6 +47,7 @@ from ppg_parse import LineParser, battery_percent  # noqa: E402
 DEVICE_NAME = "PPG-Logger"
 UART_SERVICE = "6e400001-b5a3-f393-e0a9-e50e24dcca9e"   # Nordic UART service (copied from ppg_capture.py)
 UART_TX_CHAR = "6e400003-b5a3-f393-e0a9-e50e24dcca9e"   # XIAO -> PC (notify)
+UART_RX_CHAR = "6e400002-b5a3-f393-e0a9-e50e24dcca9e"   # PC -> XIAO (write); W5: OLED line, see oled_line()
 LOG_DIR = os.path.join(ROOT, "logs")
 STATIC_DIR = os.path.join(HERE, "static")
 CSV_HEADER = ["pc_time", "count", "t_us", "ir", "red", "ax_mg", "ay_mg", "az_mg"]
@@ -58,6 +59,51 @@ HISTORY_ACC = 150
 BATT_STALE_S = 15.0              # battery value older than this is shown as n/a
 CONSOLE_EVERY_S = 5.0
 CLIENT_QUEUE = 120               # messages (4 s) a browser tab may lag behind before it is dropped
+
+# ---- W5: values for the OLED on the board ----
+# The board shows BPM / SpO2 / status; this PC computes them (dsp.py) and writes ONE short text line to the
+# BLE UART RX characteristic:   O,<bpm>,<spo2>,<status code>,<flags>\n   (e.g. "O,74,98,3,0\n", 12 bytes)
+#   bpm / spo2 : rounded integer, -1 = no value;  flags: bit0 = BPM on hold (grey), bit1 = SpO2 on hold.
+# Rate: at most OLED_MIN_S between lines, and a keep-alive line every OLED_KEEPALIVE_S (the board shows
+# "NO PC LINK" after 4 s of silence). The codes MUST match OLED_ST_* in firmware\ppg_logger\oled_ui.h.
+OLED_STATUS_CODES = {"NO CONTACT": 1, "ACQUIRING": 2, "STABLE": 3, "MOTION ARTIFACT": 4,
+                     "WEAK SIGNAL": 5, "SATURATED": 6}      # anything else (DISCONNECTED, ...) -> 0 = NO DATA
+OLED_POLL_S = 0.25
+OLED_MIN_S = 0.5                 # at most 2 lines per second when something changed
+OLED_KEEPALIVE_S = 1.0           # otherwise one line per second
+
+
+def oled_line(stat):
+    """The text line for the board's OLED, from a Hub.stat() dict. Pure function (tested in test_oled.py)."""
+    def num(v, hi):
+        return -1 if v is None else max(0, min(hi, int(round(v))))
+    flags = (1 if stat.get("bpm_grey") else 0) | (2 if stat.get("spo2_grey") else 0)
+    code = OLED_STATUS_CODES.get(stat.get("status"), 0)
+    return f"O,{num(stat.get('bpm'), 300)},{num(stat.get('spo2'), 100)},{code},{flags}\n".encode("ascii")
+
+
+class OledFeeder:
+    """Decides WHEN a line goes to the board: when the content changed (but not more often than
+    OLED_MIN_S) or as a keep-alive every OLED_KEEPALIVE_S. Pure logic, no I/O (see test_oled.py)."""
+
+    def __init__(self):
+        self.last_line = None
+        self.last_t = None
+
+    def reset(self):                         # new BLE connection: send the current state at once
+        self.last_line = self.last_t = None
+
+    def due(self, stat, now):
+        line = oled_line(stat)
+        if self.last_t is None:
+            send = True
+        else:
+            age = now - self.last_t
+            send = (line != self.last_line and age >= OLED_MIN_S) or age >= OLED_KEEPALIVE_S
+        if not send:
+            return None
+        self.last_line, self.last_t = line, now
+        return line
 
 
 class Hub:
@@ -273,8 +319,20 @@ async def ble_source(hub):
                 await client.start_notify(UART_TX_CHAR, on_notify)
                 hub.set_link("connected", "connected")
                 print(f"{stamp()} CONNECTED")
+                feeder = OledFeeder()
+                oled_errors = 0
                 while client.is_connected:
-                    await asyncio.sleep(0.5)
+                    await asyncio.sleep(OLED_POLL_S)
+                    # W5: send the OLED line back to the board. A failed write only counts an error
+                    # (it must never drop the PPG link); write-without-response = no extra round trip.
+                    line = feeder.due(hub.stat(), time.monotonic())
+                    if line is not None and client.is_connected:
+                        try:
+                            await client.write_gatt_char(UART_RX_CHAR, line, response=False)
+                        except Exception as e:
+                            oled_errors += 1
+                            if oled_errors in (1, 10, 100):
+                                print(f"{stamp()} OLED write failed ({oled_errors}x): {e}")
         except Exception as e:
             print(f"{stamp()} Connection error: {e}")
         hub.set_link("scanning", "reconnecting")

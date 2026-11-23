@@ -1,0 +1,8 @@
+bleak
+numpy
+scipy
+matplotlib
+pandas
+fastapi
+uvicorn
+websockets

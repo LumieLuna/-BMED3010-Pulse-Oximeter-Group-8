@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MINER VITALS - forehead PPG telemetry</title>
+<link rel="icon" href="data:,">
+<!-- Fonts: VT323 (header + big metric values) and Share Tech Mono (all small text and the graph labels).
+     Both are Google Fonts (SIL OFL), self-hosted in /static/fonts (declared in style.css), so no internet is needed. -->
+<link rel="preload" href="/static/fonts/VT323-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/static/fonts/ShareTechMono-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+
+<div class="app">
+
+  <!-- ===================== left sidebar: metrics ===================== -->
+  <aside class="side" aria-label="Measurements">
+    <div class="hazard" aria-hidden="true"></div>
+
+    <div class="brand">
+      <div class="brand-name">MINER<span>/</span>VITALS</div>
+      <div class="brand-sub">forehead PPG telemetry &middot; MAX30102</div>
+      <span id="source" class="chip">connecting...</span>
+    </div>
+
+    <div class="cards">
+      <div class="card c-hr">
+        <div class="label"><i>01</i>Heart rate</div>
+        <div class="value"><span id="bpm">--</span><span class="unit">BPM</span></div>
+        <div class="sub" id="bpmSub">acquiring beat intervals</div>
+      </div>
+      <div class="card c-spo2">
+        <div class="label"><i>02</i>SpO2 <span class="warn">uncalibrated</span></div>
+        <div class="value"><span id="spo2">--</span><span class="unit">%</span></div>
+        <div class="sub">placeholder estimate 110 &minus; 25R, not for clinical use</div>
+      </div>
+      <div class="card c-status">
+        <div class="label"><i>03</i>Signal status</div>
+        <div class="value status"><span id="statusDot" class="dot grey"></span><span id="status">--</span></div>
+        <div class="sub" id="statusSub">awaiting telemetry</div>
+      </div>
+    </div>
+  </aside>
+
+  <!-- ===================== right panel: two stacked graphs (IR ~65 %, Motion ~35 %) ===================== -->
+  <!-- The Red channel is still received and processed by the backend (SpO2); it is just not plotted. -->
+  <main class="main">
+    <div id="banner" class="banner hidden" role="alert"></div>
+
+    <section class="chart ch-ir">
+      <div class="chart-title"><span class="tag">CH1</span><span class="swatch ir"></span>IR (infrared) pulse, filtered
+        <small>peak = more blood &middot; newest sample at the right edge</small></div>
+      <div class="plot"><canvas id="cIr"></canvas></div>
+    </section>
+    <section class="chart ch-mov">
+      <div class="chart-title"><span class="tag">CH2</span><span class="swatch mov"></span>Motion (accelerometer), mg
+        <small>0 = at rest &middot; amber band = motion artifact</small>
+        <label class="axes"><input type="checkbox" id="axes"> show ax / ay / az</label></div>
+      <div class="plot"><canvas id="cMov"></canvas></div>
+    </section>
+  </main>
+
+</div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

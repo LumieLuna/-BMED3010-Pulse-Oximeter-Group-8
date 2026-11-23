@@ -1,0 +1,138 @@
+/* MINER VITALS - dark industrial / mining telemetry console.
+   Typography (W4e): VT323 (pixel terminal face) ONLY for the big things (MINER/VITALS header, the large
+   metric values 74 / 99 and the status word STABLE); Share Tech Mono (clean technical monospace, with
+   clearly different C / O / B / 8 / 0 / 5 / S) for everything small: card titles, sub-texts, chip,
+   graph titles and the canvas axis labels. Both have a monospace fallback.
+   Layout: left vertical sidebar (three metric cards: heart rate, SpO2, signal status) + right main
+   panel (TWO stacked graphs: IR pulse about 65 % of the height, Motion / accelerometer about 35 %).
+   The Red channel is still received and processed by the backend (SpO2) but is NOT plotted.
+   No help button / dialog, no sampling-rate card (W4c).
+   Trace colours: IR = cyan, Motion = amber. Status colours are always shown together
+   with text (never colour alone).
+   Large text (W4d): every font size is a clamp() that follows the viewport height (vh) and, where
+   the sidebar width is the limit, the viewport width (vw), so the text grows on big screens and
+   still fits in a small real Chrome window.
+   The page is exactly one viewport high (100vh / 100dvh) and NEVER scrolls: no min-height anywhere,
+   the charts share the remaining height (minmax(0, ..fr)), the cards share the sidebar height.
+   A real Chrome window on a 1366x768 laptop has a viewport of only about 1366x630, and 150 %
+   Windows scaling gives about 1280x590. */
+/* VT323 and Share Tech Mono (Google Fonts, SIL Open Font License). The latin woff2 files were downloaded
+   once from fonts.gstatic.com (the files the Google Fonts CSS points to) and are served from
+   /static/fonts, so the page still needs no internet at run time. If they are missing, the monospace
+   fallbacks below are used. Both fonts have one weight (400): never ask for bold (it would be faked). */
+@font-face { font-family: "VT323"; font-style: normal; font-weight: 400; font-display: swap;
+  src: url("/static/fonts/VT323-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: "Share Tech Mono"; font-style: normal; font-weight: 400; font-display: swap;
+  src: url("/static/fonts/ShareTechMono-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+:root {
+  --bg: #080b0e;
+  --panel: #10151a;
+  --panel-2: #0c1014;
+  --line: #243039;
+  --line-hi: #3a4854;
+  --ink: #e6edf3;
+  --muted: #9aa8b5;
+  --ir: #22d3ee;        /* cyan  */
+  --red: #ff3b3b;       /* red (heart-rate card accent; there is no Red graph any more) */
+  --mov: #ffc233;       /* amber */
+  --green: #3ddc84;
+  --red-s: #ff5252;
+  --amber: #ffb020;
+  --grey: #7b8794;
+  --font-display: "VT323", "Cascadia Mono", Consolas, "Courier New", monospace;          /* header + big values */
+  --font: "Share Tech Mono", "Cascadia Mono", Consolas, "Courier New", monospace;         /* all small text */
+  --mono: var(--font);
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--ink);
+  font-family: var(--font); -webkit-font-smoothing: antialiased; }
+
+.app { display: grid; grid-template-columns: clamp(270px, 25vw, 420px) minmax(0, 1fr);
+  height: 100vh; height: 100dvh; overflow: hidden; }
+
+/* ------------------------------------------------------------ sidebar */
+.side { display: flex; flex-direction: column; gap: 8px; min-height: 0; min-width: 0; padding: 0 12px 10px;
+  background: linear-gradient(180deg, #11171c 0%, #0c1014 100%); border-right: 1px solid var(--line-hi); }
+.hazard { flex: none; height: 8px; margin: 0 -12px;
+  background: repeating-linear-gradient(-45deg, var(--amber) 0 10px, #0b0e11 10px 20px); }
+.brand { flex: none; display: flex; flex-direction: column; gap: 2px; padding-top: 2px; }
+.brand-name { font-family: var(--font-display); font-weight: 400; font-size: clamp(32px, min(6.2vh, 3.3vw), 58px); letter-spacing: .08em; line-height: 1;
+  white-space: nowrap; overflow: hidden; }
+.brand-name span { color: var(--amber); margin: 0 1px; }
+.brand-sub { font-family: var(--mono); font-size: clamp(11px, min(1.9vh, 1.15vw), 17px); line-height: 1.3; letter-spacing: .05em; text-transform: uppercase;
+  color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chip { align-self: flex-start; margin-top: 3px; font-family: var(--mono); font-size: clamp(12px, min(2.1vh, 1.2vw), 18px); line-height: 1.3; letter-spacing: .04em;
+  text-transform: uppercase; padding: 1px 9px; border: 1px solid var(--line-hi); color: var(--muted);
+  max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chip.live { color: var(--green); border-color: var(--green); }
+.chip.replay { color: var(--amber); border-color: var(--amber); }
+
+.cards { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; gap: 8px; }
+.card { flex: 1 1 0; min-height: 0; min-width: 0; overflow: hidden; display: flex; flex-direction: column; justify-content: center;
+  padding: 3px 14px; background: var(--panel); border: 1px solid var(--line); border-left: 4px solid var(--grey); position: relative; }
+.card::after { content: ""; position: absolute; right: 0; top: 0; width: 14px; height: 14px;
+  border-top: 2px solid var(--line-hi); border-right: 2px solid var(--line-hi); }
+.card.c-hr { border-left-color: var(--red); }
+.card.c-spo2 { border-left-color: var(--ir); }
+.card.c-status { border-left-color: var(--amber); }
+.card .label { font-family: var(--mono); font-size: clamp(12px, min(2.3vh, 1.35vw), 21px); line-height: 1.3; letter-spacing: .08em; text-transform: uppercase;
+  color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.card .label i { font-style: normal; color: var(--amber); margin-right: 7px; }
+/* VT323 is a narrow face with small glyphs for its em size, so its sizes are about 1.6x the old ones */
+.card .value { font-family: var(--font-display); font-size: clamp(56px, min(12.5vh, 7vw), 150px); font-weight: 400; line-height: .95;
+  white-space: nowrap; overflow: hidden; }
+.card .value.status { font-size: clamp(28px, min(6.2vh, 2.7vw), 48px); display: flex; align-items: center; gap: 10px; letter-spacing: .03em; line-height: 1; }
+.card .unit { font-family: var(--font); font-size: clamp(14px, min(2.7vh, 1.6vw), 26px); font-weight: 400; letter-spacing: .06em; color: var(--muted); margin-left: 10px; }
+.card .sub { font-size: clamp(12px, min(2.2vh, 1.3vw), 19px); line-height: 1.2; color: var(--muted); max-height: 3.6em; overflow: hidden;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
+.value .grey-out, .grey-out { color: #566370 !important; }
+.warn { color: var(--amber); font-weight: 400; }
+.card .label .warn { font-weight: 400; margin-left: 4px; }
+.dot { width: .62em; height: .62em; border-radius: 50%; flex: none; background: var(--grey); }
+.dot.green { background: var(--green); box-shadow: 0 0 8px var(--green); }
+.dot.red { background: var(--red-s); box-shadow: 0 0 8px var(--red-s); }
+.dot.amber { background: var(--amber); box-shadow: 0 0 8px var(--amber); }
+.dot.grey { background: var(--grey); }
+.t-green { color: var(--green); } .t-red { color: var(--red-s); }
+.t-amber { color: var(--amber); } .t-grey { color: var(--grey); }
+.card.c-hr .value > span:first-child, .card.c-spo2 .value > span:first-child { color: #fff; }
+
+button { font: inherit; font-family: var(--mono); font-size: 14px; letter-spacing: .04em; text-transform: uppercase;
+  padding: 4px 10px; border: 1px solid var(--line-hi); background: #151c22; color: var(--ink); cursor: pointer; }
+button:hover { border-color: var(--amber); color: var(--amber); }
+
+/* ------------------------------------------------------------ main panel */
+/* rows: banner (auto; none when hidden), IR pulse 13fr (65 %), Motion 7fr (35 %) */
+.main { display: grid; grid-template-rows: auto minmax(0, 13fr) minmax(0, 7fr); gap: 8px; min-height: 0; min-width: 0;
+  padding: 10px 12px 10px 10px;
+  background: radial-gradient(ellipse at 70% 0%, rgba(34, 211, 238, .05), transparent 60%), var(--bg); }
+.banner { padding: 4px 10px; font-family: var(--mono); font-weight: 400; font-size: clamp(14px, 2.2vh, 20px); line-height: 1.25; letter-spacing: .03em;
+  background: #2a1214; color: var(--red-s); border: 1px solid var(--red-s); }
+.banner.amber { background: #2a2010; color: var(--amber); border-color: var(--amber); }
+.hidden { display: none !important; }
+
+.chart { display: flex; flex-direction: column; min-height: 0; min-width: 0; overflow: hidden; padding: 3px 8px;
+  background: var(--panel-2); border: 1px solid var(--line); border-top: 2px solid var(--line-hi); }
+/* explicit rows: a hidden banner (display:none) must not shift the charts into the wrong rows */
+.banner { grid-row: 1; }
+.chart.ch-ir { grid-row: 2; border-top-color: var(--ir); }
+.chart.ch-mov { grid-row: 3; border-top-color: var(--mov); }
+.chart-title { flex: none; display: flex; align-items: center; gap: 10px; padding: 0 2px 2px; white-space: nowrap; overflow: hidden;
+  font-family: var(--mono); font-size: clamp(14px, min(2.6vh, 1.55vw), 24px); line-height: 1.35; font-weight: 400; letter-spacing: .05em; text-transform: uppercase; }
+.chart-title small { color: var(--muted); font-weight: 400; font-size: clamp(12px, min(2.1vh, 1.2vw), 18px); letter-spacing: .02em; text-transform: none;
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.chart-title .tag { color: var(--amber); }
+.chart-title .axes { margin-left: auto; font-weight: 400; font-size: clamp(12px, min(2.1vh, 1.2vw), 18px); letter-spacing: 0; text-transform: none; color: var(--muted); flex: none; }
+.chart-title .axes input { accent-color: var(--amber); vertical-align: -2px; width: 1em; height: 1em; }
+.swatch { width: 22px; height: 5px; flex: none; }
+.swatch.ir { background: var(--ir); } .swatch.mov { background: var(--mov); }
+.plot { position: relative; flex: 1; min-height: 0; }
+.plot canvas { position: absolute; left: 0; top: 0; width: 100%; height: 100%; display: block; }
+
+/* narrow windows: a slimmer sidebar */
+@media (max-width: 900px) {
+  .app { grid-template-columns: 240px minmax(0, 1fr); }
+}
+

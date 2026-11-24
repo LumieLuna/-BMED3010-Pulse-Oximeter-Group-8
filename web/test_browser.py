@@ -1,8 +1,11 @@
 """
 Browser test of the website (needs Microsoft Edge or Chrome; only the already installed
 `websockets` package is used). Starts server.py in replay mode, starts a headless browser, drives
-it over the DevTools protocol and checks: no console errors / exceptions, the 3 cards fill in with the
-formal status words (no sampling-rate card, no help button / dialog), VT323 (header, big values,
+it over the DevTools protocol and checks: no console errors / exceptions, the 4 cards (01 HEART RATE,
+02 SPO2 UNCALIBRATED, 03 RESULTS STATUS, 04 SIGNAL STATUS) fill in with the
+formal status words (no sampling-rate card, no help button / dialog), the W7 results-status card 03 shows the
+five SpO2 tiers (green / yellow / orange / red / pulsing red) or a grey NO READING (checked by injecting fake
+stats), VT323 (header, big values,
 status word) and Share Tech Mono (small text, axis labels) are loaded and used (W4e),
 there are exactly TWO graphs (IR about 65 % of the height, Motion about 35 %; no Red graph),
 the IR graph has no horizontal (zero) line, the text is big (minimum font sizes, W4d),
@@ -47,6 +50,9 @@ PROBE = """(() => {
     source: t('source'), banner: document.getElementById('banner').className,
     side: r(document.querySelector('.side')), main: r(document.querySelector('.main')),
     cardLabels: [...document.querySelectorAll('.card .label')].map((e) => e.textContent.trim()),
+    cardRects: [...document.querySelectorAll('.card')].map((c) => r(c)),
+    tier: t('tier'), tierData: document.getElementById('tierCard').dataset.tier, tierSub: t('tierSub'),
+    tierInSidebar: document.querySelector('.side').contains(document.getElementById('tierCard')),
     hasBattery: !!document.getElementById('batt') || /battery/i.test(txt),
     hasFinger: /finger/i.test(txt),
     hasHelp: !!document.getElementById('help') || !!document.getElementById('helpBtn') || !!document.getElementById('helpClose') ||
@@ -99,6 +105,41 @@ LINES_JS = """(() => {
     res[name] = { rows, pulse: ch.pulse, w, h: y1 - y0 };
   }
   return JSON.stringify(res); })()"""
+
+# W7: inject fake stats (what server.py would send) into the page and read the 03 RESULTS STATUS card back:
+# text, colours, data-tier, animation, SpO2 value, the layout (no overflow, no scrollbar) and, for CRITICAL,
+# that the card really pulses (its background colour changes over time). S.freeze keeps live data from overwriting it.
+TIER_JS = """(async () => {
+  const S = window.__ppg, $ = (id) => document.getElementById(id), cs = (el) => getComputedStyle(el);
+  const base = { status: 'STABLE', bpm: 72, bpm_grey: false, spo2: 99, spo2_grey: false, spo2_tier: null, mode: 'replay',
+                 link: 'replay', link_text: 'replay', perfusion_pct: 0.2, fs: 104 };
+  const cases = [['NORMAL', { spo2: 99, spo2_tier: 'NORMAL' }], ['INSUFFICIENT', { spo2: 96, spo2_tier: 'INSUFFICIENT' }],
+    ['DECREASED', { spo2: 93, spo2_tier: 'DECREASED' }], ['LOW', { spo2: 90, spo2_tier: 'LOW' }],
+    ['CRITICAL', { spo2: 85, spo2_tier: 'CRITICAL' }],
+    ['NO CONTACT', { status: 'NO CONTACT', bpm: null, spo2: null }], ['MOTION', { status: 'MOTION ARTIFACT', spo2: 85, spo2_grey: true }],
+    ['ACQUIRING', { status: 'ACQUIRING', bpm: null, spo2: null }], ['DISCONNECTED', { status: 'DISCONNECTED', bpm: null, spo2: null }]];
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  S.freeze = true;
+  const out = [];
+  for (const [name, patch] of cases) {
+    window.__ppgUpdateCards(Object.assign({}, base, patch));
+    await wait(120);
+    const card = $('tierCard'), t = $('tier');
+    const o = { name, text: t.textContent, color: cs(t).color, dot: cs($('tierDot')).backgroundColor, border: cs(card).borderLeftColor,
+      data: card.dataset.tier, anim: cs(card).animationName, sub: $('tierSub').textContent, spo2: $('spo2').textContent,
+      status: $('status').textContent, ovf: [...document.querySelectorAll('.card')].map((c) => c.scrollWidth > c.clientWidth + 1 || c.scrollHeight > c.clientHeight + 1),
+      docH: document.documentElement.scrollHeight, winH: innerHeight, bottom: Math.round(document.querySelector('.cards').getBoundingClientRect().bottom),
+      subClip: $('tierSub').scrollHeight > $('tierSub').clientHeight + 1 };
+    if (name === 'CRITICAL' || name === 'LOW' || name === 'NORMAL') {                       // does the card pulse?
+      const bg = new Set(); const t0 = performance.now();
+      while (performance.now() - t0 < 1900) { bg.add(cs(card).backgroundColor); await wait(60); }
+      o.bgColours = bg.size;
+    }
+    out.push(o);
+  }
+  S.freeze = false;
+  return JSON.stringify(out);
+})()"""
 
 FONT_JS = """Promise.all([document.fonts.load('48px "VT323"', '74 99 STABLE'), document.fonts.load('16px "Share Tech Mono"', 'COB80 5S')]).then((l) => JSON.stringify({
   vt: l[0].length, st: l[1].length, okVt: document.fonts.check('48px "VT323"'), okSt: document.fonts.check('16px "Share Tech Mono"'),
@@ -187,10 +228,51 @@ async def run_browser(rows):
             check(f"{tag}: sidebar on the left, graphs on the right",
                   sd[2] <= mn[0] + 1 and sd[0] == 0 and sd[3] <= p["winH"] + 1 and all(c[0] >= sd[2] for c in ch),
                   f"sidebar {sd}, main panel {mn}")
-            check(f"{tag}: exactly 3 cards (HR, SpO2, status), no battery, no 'finger' text",
-                  len(p["cardLabels"]) == 3 and not p["hasBattery"] and not p["hasFinger"]
-                  and [l[:2] for l in p["cardLabels"]] == ["01", "02", "03"],
+            check(f"{tag}: exactly 4 cards in the order 01 HEART RATE, 02 SPO2 UNCALIBRATED, 03 RESULTS STATUS, 04 SIGNAL STATUS; no battery, no 'finger' text",
+                  len(p["cardLabels"]) == 4 and not p["hasBattery"] and not p["hasFinger"]
+                  and [l[:2] for l in p["cardLabels"]] == ["01", "02", "03", "04"]
+                  and [l[2:].strip().lower() for l in p["cardLabels"]] == ["heart rate", "spo2 uncalibrated", "results status", "signal status"]
+                  and p["tierInSidebar"],
                   f"{p['cardLabels']}, battery text {p['hasBattery']}, finger text {p['hasFinger']}")
+            cr = p["cardRects"]
+            check(f"{tag}: the 4 cards are stacked top to bottom without overlap and end inside the window (100vh, no scrollbar)",
+                  len(cr) == 4 and all(cr[i][3] <= cr[i + 1][1] + 1 for i in range(3)) and cr[3][3] <= p["winH"] + 1
+                  and all(c[3] - c[1] >= 60 for c in cr),
+                  f"card tops/bottoms {[(c[1], c[3]) for c in cr]}, card heights {[c[3] - c[1] for c in cr]}, window {p['winH']}")
+            # W7: drive card 03 with injected stats: all five tiers + the 'no reading' cases (see TIER_JS)
+            tj = json.loads(await cdp.eval(TIER_JS, awaitPromise=True))
+            by = {x["name"]: x for x in tj}
+            want = {"NORMAL": ("NORMAL", "rgb(61, 220, 132)", "normal", "Normal oxygen levels; no action needed"),
+                    "INSUFFICIENT": ("INSUFFICIENT", "rgb(255, 225, 77)", "insufficient", "Low risk; tolerable, monitor / consult doctor"),
+                    "DECREASED": ("DECREASED", "rgb(255, 122, 26)", "decreased", "Medium risk; intervention needed"),
+                    "LOW": ("LOW (HYPOXIA)", "rgb(255, 82, 82)", "low", "High risk; immediate medical attention"),
+                    "CRITICAL": ("CRITICAL", "rgb(255, 82, 82)", "critical", "Severe hypoxia; immediate medical attention")}
+            bad = [(k, by[k]["text"], by[k]["color"], by[k]["data"], by[k]["sub"]) for k, (tx, col, dt, note) in want.items()
+                   if not (by[k]["text"] == tx and by[k]["color"] == col and by[k]["dot"] == col and by[k]["data"] == dt and by[k]["sub"] == note)]
+            check(f"{tag}: 03 RESULTS STATUS shows the right word, colour (green / yellow / orange / red / red) and risk note for all 5 tiers",
+                  not bad, f"mismatches: {bad}; seen {[(x['name'], x['text'], x['color']) for x in tj[:5]]}")
+            check(f"{tag}: red pulse only for LOW and CRITICAL (below 92 %): animation set, colour really changes; NORMAL stays calm",
+                  by["LOW"]["anim"] == "tierPulseLow" and by["CRITICAL"]["anim"] == "tierPulseCritical"
+                  and by["NORMAL"]["anim"] == "none" and by["INSUFFICIENT"]["anim"] == "none" and by["DECREASED"]["anim"] == "none"
+                  and by["LOW"]["bgColours"] >= 4 and by["CRITICAL"]["bgColours"] >= 4 and by["NORMAL"]["bgColours"] == 1,
+                  f"animations {[(k, by[k]['anim']) for k in want]}; distinct background colours in 1.9 s: LOW {by['LOW']['bgColours']}, "
+                  f"CRITICAL {by['CRITICAL']['bgColours']}, NORMAL {by['NORMAL']['bgColours']}")
+            nr = [by[k] for k in ("NO CONTACT", "MOTION", "ACQUIRING", "DISCONNECTED")]
+            check(f"{tag}: no valid SpO2 (NO CONTACT / MOTION ARTIFACT / ACQUIRING / DISCONNECTED) -> grey '-- NO READING', no pulse, never a false alert",
+                  all(x["text"] == "-- NO READING" and x["color"] == "rgb(123, 135, 148)" and x["data"] == "none" and x["anim"] == "none"
+                      for x in nr), str([(x["name"], x["text"], x["color"], x["anim"]) for x in nr]))
+            check(f"{tag}: card 04 SIGNAL STATUS still shows the signal word (STABLE / NO CONTACT / MOTION ARTIFACT / ACQUIRING / DISCONNECTED)",
+                  [by[k]["status"] for k in ("NORMAL", "NO CONTACT", "MOTION", "ACQUIRING", "DISCONNECTED")]
+                  == ["STABLE", "NO CONTACT", "MOTION ARTIFACT", "ACQUIRING", "DISCONNECTED"],
+                  str([(x["name"], x["status"]) for x in tj]))
+            check(f"{tag}: with every tier shown the page still fits one screen: no card overflow, no clipped note, no scrollbar",
+                  all(not any(x["ovf"]) and not x["subClip"] and x["docH"] <= x["winH"] + 1 and x["bottom"] <= x["winH"] + 1 for x in tj),
+                  str([(x["name"], x["ovf"], x["subClip"], x["docH"], x["winH"]) for x in tj if any(x["ovf"]) or x["subClip"] or x["docH"] > x["winH"] + 1]))
+            await cdp.eval("window.__ppg.freeze = true; window.__ppgUpdateCards(Object.assign({status:'STABLE',bpm:72,bpm_grey:false,spo2:85,spo2_grey:false,"
+                           "spo2_tier:'CRITICAL',mode:'replay',link:'replay',link_text:'replay',perfusion_pct:0.2,fs:104}, {})); 0")
+            await asyncio.sleep(0.45)
+            await cdp.shot(os.path.join(SHOTS, f"tier_critical_{tag}.png"))
+            await cdp.eval("window.__ppg.freeze = false; 0")
             check(f"{tag}: no sampling-rate card, no help button / dialog / any button",
                   not p["hasRate"] and not p["hasHelp"],
                   f"sampling-rate element or text: {p['hasRate']}, help/rejection/button element or text: {p['hasHelp']}")

@@ -95,6 +95,19 @@ def main():
               f"status {st['status']}, bpm {bp[-1] if bp else None}")
         check("stat fields present", all(k in st for k in ("fs", "lost", "bad_lines", "battery", "rx_rate", "link", "mode")),
               f"fs {st['fs']}, rx {st['rx_rate']}/s, lost {st['lost']}, bad {st['bad_lines']}, battery {st['battery']}")
+        # W7: every stat carries spo2_tier = the SpO2 results status (None = no valid reading); it is only set
+        # for a STABLE, non-held SpO2 and follows 98 / 95 / 92 / 88 (same rule as the OLED, see test_oled.py)
+        def tier_ok(s):
+            sp = s["spo2"]
+            if s["status"] != "STABLE" or sp is None or s["spo2_grey"]:
+                return s["spo2_tier"] is None
+            p = int(sp + 0.5)
+            want = "NORMAL" if p >= 98 else "INSUFFICIENT" if p >= 95 else "DECREASED" if p >= 92 else "LOW" if p >= 88 else "CRITICAL"
+            return s["spo2_tier"] == want
+        tiers = {m["stat"]["spo2_tier"] for m in data}
+        check("W7: every stat has spo2_tier, consistent with status / SpO2 (never a tier without a valid reading)",
+              all("spo2_tier" in m["stat"] and tier_ok(m["stat"]) for m in data) and "spo2_tier" in hello["stat"],
+              f"tiers seen {sorted(str(t) for t in tiers)}, last SpO2 {st['spo2']} -> {st['spo2_tier']}")
         check("acc rows delivered", any(m["acc"] for m in data), f"{sum(len(m['acc']) for m in data)} rows")
         check("beats delivered", sum(1 for m in data for x in m["beats"] if x[0] == "add") > 5,
               f"{sum(1 for m in data for x in m['beats'] if x[0] == 'add')} beats")

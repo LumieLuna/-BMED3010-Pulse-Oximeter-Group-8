@@ -20,7 +20,8 @@ WebSocket messages (JSON):
   {"type":"data", "t":<server unix s>, "idx":[sample indexes], "ir":[...], "red":[...],
    "beats":[["add"|"del", idx], ...], "acc":[[idx,ax,ay,az,dyn_mg,motion], ...], "stat":{...}}
 ir/red are band-passed and sign-flipped (peak = more blood). Sample index = firmware `count`.
-stat = status, bpm, bpm_grey, spo2 (UNCALIBRATED), spo2_grey, fs, rx_rate, lost, bad_lines,
+stat = status, bpm, bpm_grey, spo2 (UNCALIBRATED), spo2_grey, spo2_tier (W7: NORMAL / INSUFFICIENT /
+       DECREASED / LOW / CRITICAL, or null = no valid SpO2 reading), fs, rx_rate, lost, bad_lines,
        resets, link, link_text, mode, battery ({mv,pct,charging} or null), motion, dyn_mg, ...
 All DSP thresholds live in dsp.py.
 """
@@ -29,6 +30,7 @@ import argparse
 import asyncio
 import csv
 import json
+import math
 import os
 import sys
 import time
@@ -73,10 +75,38 @@ OLED_MIN_S = 0.5                 # at most 2 lines per second when something cha
 OLED_KEEPALIVE_S = 1.0           # otherwise one line per second
 
 
+# ---- W7: SpO2 RESULTS STATUS (tiers by standard blood-oxygen levels) ----
+# Visual only (page card 03 + OLED bottom bar), no buzzer / LED / motor. The tier is computed from the WHOLE
+# percent (rounded half up, the number the page and the OLED show), highest tier first. SpO2 itself is the
+# UNCALIBRATED placeholder 110 - 25R, so the tier is only as good as that number.
+#   98-100 NORMAL | 95-97 INSUFFICIENT | 92-94 DECREASED | 88-91 LOW (HYPOXIA) | < 88 CRITICAL
+# There is a tier ONLY for a valid reading: status STABLE, a value, and not "on hold" (greyed). During
+# NO CONTACT / MOTION ARTIFACT / ACQUIRING / DISCONNECTED ... there is none (page: NO READING, OLED: status).
+# The firmware (oled_ui.h) re-implements exactly this rule from the "O,..." line; test_oled.py cross-checks both.
+SPO2_TIERS = (("NORMAL", 98), ("INSUFFICIENT", 95), ("DECREASED", 92), ("LOW", 88), ("CRITICAL", None))
+
+
+def whole_percent(v):
+    """Round half up (Python's round() is half-to-even, JavaScript's Math.round() is half-up)."""
+    return int(math.floor(v + 0.5))
+
+
+def spo2_tier(stat):
+    """Tier name (see SPO2_TIERS) for a Hub.stat() dict, or None when there is no valid SpO2 reading."""
+    sp = stat.get("spo2")
+    if sp is None or stat.get("spo2_grey") or stat.get("status") != dsp.STATUS_GOOD:
+        return None
+    pct = whole_percent(sp)
+    for name, lo in SPO2_TIERS:
+        if lo is None or pct >= lo:
+            return name
+    return None
+
+
 def oled_line(stat):
     """The text line for the board's OLED, from a Hub.stat() dict. Pure function (tested in test_oled.py)."""
     def num(v, hi):
-        return -1 if v is None else max(0, min(hi, int(round(v))))
+        return -1 if v is None else max(0, min(hi, whole_percent(v)))
     flags = (1 if stat.get("bpm_grey") else 0) | (2 if stat.get("spo2_grey") else 0)
     code = OLED_STATUS_CODES.get(stat.get("status"), 0)
     return f"O,{num(stat.get('bpm'), 300)},{num(stat.get('spo2'), 100)},{code},{flags}\n".encode("ascii")
@@ -228,6 +258,7 @@ class Hub:
                  bad_lines=self.parser.bad_lines, resets=self.resets,
                  link=self.link, link_text=self.link_text, mode=self.mode,
                  battery=self.battery_view())
+        s["spo2_tier"] = spo2_tier(s)             # W7: results-status tier name or None (= NO READING)
         return s
 
     def hello(self):

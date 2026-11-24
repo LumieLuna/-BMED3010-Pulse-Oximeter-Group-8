@@ -26,6 +26,25 @@
     4. The BLE RX bytes are polled in loop() (no callback), at most 64 bytes per pass.
     5. If the OLED does not answer at boot, nothing is drawn and it is looked for again every 3 s.
 
+  W7 - SpO2 RESULTS STATUS in the bottom bar (visual only: NO buzzer / LED / motor, just this screen).
+  The panel is MONOCHROME BLUE (1 bit per pixel) and is read by coworkers from a distance, so the five tiers
+  differ by PATTERN and MOTION, never by colour. Whenever a VALID SpO2 reading is present (status STABLE, a value,
+  not "on hold") the bottom bar shows the tier instead of the signal status:
+
+      98-100 %   "O2: NORMAL"        thin 1 px outlined bar, steady (calm)
+      95-97  %   "O2: INSUFFICIENT"  solid lit bar, dark text, steady
+      92-94  %   "O2: DECREASED"     solid lit bar, dark text, steady, dashed dark edge (caution tape)
+      88-91  %   "HYPOXIA! LOW O2"   bar BLINKS ~1 Hz: solid <-> thick 2 px outline
+      < 88   %   "DANGER: CRITICAL"  solid bar AND the whole screen is INVERTED about 2.5 times a second
+                                     (hardware command 0xA7 / 0xA6, a few bytes, no page transfer) so it is
+                                     seen from meters away in a dark tunnel
+
+  No valid reading (NO CONTACT, ACQUIRING, MOTION, WEAK SIGNAL, SATURATED, no sensor, no PC LINK, held value) ->
+  the old status bar, so nobody ever sees a false alert. The tier comes from the "O,..." line (no protocol
+  change); the rule is the same as spo2_tier() in web\server.py (test_oled.py cross-checks the thresholds).
+  Animation cost on the bus: a blink toggle re-sends only pages 6-7 (the bar, 256 bytes), the inversion is one
+  command; a data change still sends the 8 pages one per loop() pass as before.
+
   The agent could compile this with arduino-cli but could NOT see the real screen or measure the real I2C
   timing: the user must verify the layout and the samples/s / lost / bad numbers on the real board.
 */
@@ -41,6 +60,13 @@ const uint32_t OLED_MIN_INTERVAL_MS = 500;      // redraw at most 2 times per se
 const uint32_t OLED_REFRESH_MS      = 5000;     // ... and at least once every 5 s even if nothing changed
 const uint32_t OLED_LINK_TIMEOUT_MS = 4000;     // no "O," line from the PC for this long -> "NO PC LINK"
 const uint32_t OLED_RETRY_MS        = 3000;     // look for the OLED again this often while it is missing
+// W7 SpO2 results status: tier lower limits in percent (same as SPO2_TIERS in web\server.py; test_oled.py checks it)
+const int16_t  OLED_SPO2_NORMAL_MIN       = 98; // 98-100 NORMAL
+const int16_t  OLED_SPO2_INSUFFICIENT_MIN = 95; // 95-97  INSUFFICIENT
+const int16_t  OLED_SPO2_DECREASED_MIN    = 92; // 92-94  DECREASED
+const int16_t  OLED_SPO2_LOW_MIN          = 88; // 88-91  LOW (HYPOXIA); below 88 = CRITICAL
+const uint32_t OLED_BLINK_LOW_HALF_MS  = 500;   // LOW: bar changes every 500 ms = about 1 Hz blink
+const uint32_t OLED_BLINK_CRIT_HALF_MS = 200;   // CRITICAL: screen inversion toggles every 200 ms = 2.5 Hz
 // =======================================================================
 
 // SSD1309 128x64, full frame buffer in RAM (1 KB, "_F_"), hardware I2C, no reset pin.
@@ -77,11 +103,42 @@ static bool oledSame(const OledInfo& a, const OledInfo& b) {
   return a.bpm == b.bpm && a.spo2 == b.spo2 && a.status == b.status && a.flags == b.flags;
 }
 
+// ---- W7: SpO2 results status (tier) ----
+enum : uint8_t {
+  OLED_TIER_NONE         = 0,   // no valid SpO2 reading -> the bottom bar shows the signal status instead
+  OLED_TIER_NORMAL       = 1,
+  OLED_TIER_INSUFFICIENT = 2,
+  OLED_TIER_DECREASED    = 3,
+  OLED_TIER_LOW          = 4,   // HYPOXIA, blinking bar
+  OLED_TIER_CRITICAL     = 5    // inverted-screen alert
+};
+static const char* const OLED_TIER_TEXT[6] = {
+  "", "O2: NORMAL", "O2: INSUFFICIENT", "O2: DECREASED", "HYPOXIA! LOW O2", "DANGER: CRITICAL"
+};
+
+// A tier exists ONLY for a valid reading: the PC says STABLE, there is a value and it is not "on hold" (flags bit1).
+// Everything else (NO CONTACT, ACQUIRING, MOTION, NO PC LINK, ...) gives NONE, so there is never a false alert.
+static uint8_t oledTierOf(const OledInfo& s) {
+  if (s.status != OLED_ST_STABLE || (s.flags & 2) || s.spo2 < 0) return OLED_TIER_NONE;
+  if (s.spo2 >= OLED_SPO2_NORMAL_MIN)       return OLED_TIER_NORMAL;
+  if (s.spo2 >= OLED_SPO2_INSUFFICIENT_MIN) return OLED_TIER_INSUFFICIENT;
+  if (s.spo2 >= OLED_SPO2_DECREASED_MIN)    return OLED_TIER_DECREASED;
+  if (s.spo2 >= OLED_SPO2_LOW_MIN)          return OLED_TIER_LOW;
+  return OLED_TIER_CRITICAL;
+}
+
+// Blink phase of the bottom bar (0 / 1). Only the LOW tier animates the bar; every other tier is steady.
+static uint8_t oledBarPhase(uint8_t tier, uint32_t nowMs) {
+  return (tier == OLED_TIER_LOW) ? (uint8_t)((nowMs / OLED_BLINK_LOW_HALF_MS) & 1) : 0;
+}
+
 // ---- state ----
 static const uint8_t OLED_PAGES = 8;            // 64 pixel rows / 8
 static bool      oledOK = false;
 static uint8_t   oledPage = OLED_PAGES;         // next page to send; OLED_PAGES = idle (nothing being sent)
 static OledInfo  oledShown = { -2, -2, 255, 0 };            // impossible values -> the first frame is always drawn
+static uint8_t   oledShownPhase = 0;            // bar blink phase of the frame in the RAM buffer
+static bool      oledInverted = false;          // panel is in hardware "inverse display" mode (CRITICAL alert)
 static OledInfo  oledRx = { -1, -1, OLED_ST_NO_LINK, 0 };   // last valid line from the PC
 static bool      oledHaveRx = false;
 static uint32_t  oledLastRxMs = 0;
@@ -118,6 +175,8 @@ static void oledBegin() {
   u8g2.setContrast(OLED_CONTRAST);
   oledPage = OLED_PAGES;
   oledShown = { -2, -2, 255, 0 };
+  oledShownPhase = 0;
+  oledInverted = false;                         // the init sequence leaves the panel in normal (not inverse) mode
 }
 
 // ---------------------------------------------------------------------------------
@@ -213,7 +272,38 @@ static void oledDrawValue(int v, int x0, int w) {
   oledCentred(x0, w, OLED_VAL_TOP + (OLED_VAL_H + asc) / 2, buf);
 }
 
-static void oledRender(const OledInfo& s) {
+// W7: the bottom bar for a SpO2 tier. 1-bit patterns (the panel is monochrome blue): see the header comment.
+// The longest texts ("O2: INSUFFICIENT", "DANGER: CRITICAL" = 16 characters) do not fit 128 px in the 9 px wide
+// font, so the 7 px wide bold font is used when needed (16 x 7 = 112 px).
+static void oledDrawTierBar(uint8_t tier, uint8_t phase) {
+  const char* t = OLED_TIER_TEXT[tier];
+  u8g2.setFont(u8g2_font_9x15B_tr);
+  if (u8g2.getStrWidth(t) > OLED_W - 4) u8g2.setFont(u8g2_font_7x13B_tr);
+  int base = OLED_BAR_Y + (OLED_BAR_H + u8g2.getAscent()) / 2;
+  int tx = (OLED_W - u8g2.getStrWidth(t)) / 2;
+
+  bool solid = (tier == OLED_TIER_INSUFFICIENT || tier == OLED_TIER_DECREASED || tier == OLED_TIER_CRITICAL ||
+                (tier == OLED_TIER_LOW && phase == 0));
+  if (solid) {
+    u8g2.drawBox(0, OLED_BAR_Y, OLED_W, OLED_BAR_H);
+    u8g2.setDrawColor(0);                       // dark text on the lit bar
+    u8g2.drawStr(tx, base, t);
+    if (tier == OLED_TIER_DECREASED) {          // "caution tape": dashed dark line inside the top and bottom edge
+      for (int x = 2; x < OLED_W - 2; x += 6) {
+        u8g2.drawHLine(x, OLED_BAR_Y + 1, 3);
+        u8g2.drawHLine(x, OLED_BAR_Y + OLED_BAR_H - 2, 3);
+      }
+    }
+    u8g2.setDrawColor(1);
+  } else {                                      // NORMAL: thin 1 px outline; LOW (blink off phase): thick 2 px outline
+    u8g2.drawFrame(0, OLED_BAR_Y, OLED_W, OLED_BAR_H);
+    if (tier == OLED_TIER_LOW) u8g2.drawFrame(1, OLED_BAR_Y + 1, OLED_W - 2, OLED_BAR_H - 2);
+    u8g2.drawStr(tx, base, t);
+  }
+}
+
+// phase = blink phase of the bottom bar (see oledBarPhase); only used by the LOW tier.
+static void oledRender(const OledInfo& s, uint8_t phase) {
   u8g2.clearBuffer();
   u8g2.setDrawColor(1);
   u8g2.setFontMode(1);                          // transparent glyph background
@@ -230,7 +320,14 @@ static void oledRender(const OledInfo& s) {
   oledDrawValue(s.bpm, 0, 64);
   oledDrawValue(s.spo2, 65, 63);
 
-  // --- status bar: outlined for STABLE, filled with inverted text for everything else ---
+  // --- bottom bar ---
+  uint8_t tier = oledTierOf(s);
+  if (tier != OLED_TIER_NONE) {
+    oledDrawTierBar(tier, phase);               // W7: valid SpO2 reading -> results status
+    return;
+  }
+  // No valid SpO2 reading: the signal / connection status, exactly as before W7
+  // (outlined for STABLE, filled with dark text for everything else).
   const char* t = OLED_STATUS_TEXT[s.status < OLED_ST_COUNT ? s.status : OLED_ST_NO_DATA];
   u8g2.setFont(u8g2_font_9x15B_tr);
   int base = OLED_BAR_Y + (OLED_BAR_H + u8g2.getAscent()) / 2;
@@ -269,6 +366,20 @@ static void oledTick(uint32_t nowMs, bool sensorOk) {
     return;
   }
 
+  // W7 CRITICAL alert: flip the whole panel between normal and inverse display with ONE tiny command
+  // (SSD1309 0xA7 = inverse, 0xA6 = normal; 2 bytes on the bus, no pixel data, so it costs the PPG sampling
+  // almost nothing). Based on what is on the screen now (oledShown), so the flashing stops with the next frame
+  // once the reading is no longer CRITICAL (or the link / contact is lost).
+  bool wantInv = (oledTierOf(oledShown) == OLED_TIER_CRITICAL) && (((nowMs / OLED_BLINK_CRIT_HALF_MS) & 1) != 0);
+  if (wantInv != oledInverted) {
+    uint32_t t0 = micros();
+    u8g2.sendF("c", wantInv ? 0xA7 : 0xA6);
+    uint32_t dt = micros() - t0;
+    if (dt > oledMaxPageUs) oledMaxPageUs = dt;
+    oledInverted = wantInv;
+    return;                                     // at most one bus job per pass
+  }
+
   // what should be on the screen now
   OledInfo want;
   if (!sensorOk)                                                         want = { -1, -1, OLED_ST_NO_SENSOR, 0 };
@@ -278,10 +389,23 @@ static void oledTick(uint32_t nowMs, bool sensorOk) {
   uint32_t since = nowMs - oledLastRenderMs;
   bool changed = !oledSame(want, oledShown);
   if ((changed && since >= OLED_MIN_INTERVAL_MS) || since >= OLED_REFRESH_MS) {
-    oledRender(want);
+    uint8_t phase = oledBarPhase(oledTierOf(want), nowMs);
+    oledRender(want, phase);
     oledShown = want;
+    oledShownPhase = phase;
     oledLastRenderMs = nowMs;
     oledPage = 0;                               // the next 8 passes send the pages
+    oledFrames++;
+    return;
+  }
+
+  // W7 LOW (HYPOXIA) blink: nothing but the bottom bar changes, so redraw into RAM and send only pages 6-7
+  // (y = 48..63, 256 bytes) instead of the whole frame.
+  uint8_t phase = oledBarPhase(oledTierOf(oledShown), nowMs);
+  if (phase != oledShownPhase) {
+    oledRender(oledShown, phase);
+    oledShownPhase = phase;
+    oledPage = OLED_BAR_Y / 8;                  // first page of the bar; the loop above sends it and page 7
     oledFrames++;
   }
 }

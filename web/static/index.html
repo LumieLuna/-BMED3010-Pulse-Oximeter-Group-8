@@ -36,8 +36,15 @@
         <div class="value"><span id="spo2">--</span><span class="unit">%</span></div>
         <div class="sub">placeholder estimate 110 &minus; 25R, not for clinical use</div>
       </div>
+      <!-- W7: SpO2 results status. Tier from server.py (stat.spo2_tier): NORMAL / INSUFFICIENT / DECREASED / LOW / CRITICAL,
+           or none = grey "NO READING". data-tier drives the colour and the red pulse (style.css). Visual only. -->
+      <div class="card c-results" id="tierCard" data-tier="none">
+        <div class="label"><i>03</i>Results status</div>
+        <div class="value status"><span id="tierDot" class="dot grey"></span><span id="tier" class="t-grey">-- NO READING</span></div>
+        <div class="sub" id="tierSub">SpO2 unavailable: awaiting telemetry</div>
+      </div>
       <div class="card c-status">
-        <div class="label"><i>03</i>Signal status</div>
+        <div class="label"><i>04</i>Signal status</div>
         <div class="value status"><span id="statusDot" class="dot grey"></span><span id="status">--</span></div>
         <div class="sub" id="statusSub">awaiting telemetry</div>
       </div>

@@ -2,7 +2,7 @@
  *
  * Data comes from server.py over /ws: band-passed, sign-flipped and Savitzky-Golay smoothed (display
  * path, dsp.py) IR and Red samples (peak = more blood), beat events, accelerometer rows and a "stat"
- * object (status, BPM, SpO2 (UNCALIBRATED), rates...; the server still sends a battery field and the
+ * object (status, BPM, SpO2 (UNCALIBRATED), spo2_tier (W7 results status), rates...; the server still sends a battery field and the
  * rate fields, the page ignores them). Sample index = firmware `count` = the time base (index / fs).
  * Traces are drawn as smooth quadratic curves (see drawTrace).
  *
@@ -82,10 +82,26 @@
     "RECONNECTING": ["amber", "Re-establishing Bluetooth link..."],
   };
 
+  // W7 SpO2 results status (card 03). The tier name comes from server.py (stat.spo2_tier, one rule for the page
+  // and the OLED): 98-100 NORMAL, 95-97 INSUFFICIENT, 92-94 DECREASED, 88-91 LOW (HYPOXIA), < 88 CRITICAL.
+  // null = no valid SpO2 reading (NO CONTACT / MOTION / ACQUIRING / DISCONNECTED ...) -> grey "-- NO READING".
+  // [colour class, label, note, data-tier]. Visual only. SpO2 is the UNCALIBRATED placeholder value.
+  const TIER = {
+    "NORMAL": ["green", "NORMAL", "Normal oxygen levels; no action needed", "normal"],
+    "INSUFFICIENT": ["yellow", "INSUFFICIENT", "Low risk; tolerable, monitor / consult doctor", "insufficient"],
+    "DECREASED": ["orange", "DECREASED", "Medium risk; intervention needed", "decreased"],
+    "LOW": ["red", "LOW (HYPOXIA)", "High risk; immediate medical attention", "low"],
+    "CRITICAL": ["red", "CRITICAL", "Severe hypoxia; immediate medical attention", "critical"],
+  };
+  const TIER_NONE = ["grey", "-- NO READING", "SpO2 unavailable: no valid reading", "none"];
+
   function setText(el, text) { if (el.textContent !== text) el.textContent = text; }
   function setGrey(el, grey) { el.classList.toggle("grey-out", !!grey); }
 
-  function updateCards(st) {
+  // force = true only from the browser test (window.__ppgUpdateCards): it sets S.freeze so the live WebSocket
+  // data does not overwrite a injected fake stat while the test reads the DOM / takes a screenshot.
+  function updateCards(st, force) {
+    if (S.freeze && !force) return;
     S.stat = st;
     // heart rate
     if (st.bpm == null) {
@@ -98,6 +114,13 @@
     // SpO2 (UNCALIBRATED)
     if (st.spo2 == null) { setText($("spo2"), "--"); setGrey($("spo2"), false); }
     else { setText($("spo2"), String(Math.round(st.spo2))); setGrey($("spo2"), st.spo2_grey); }
+    // SpO2 results status (colour AND text AND note); pulses red below 92 % (CSS, data-tier low / critical)
+    const tr = TIER[st.spo2_tier] || TIER_NONE;
+    setText($("tier"), tr[1]);
+    $("tier").className = "t-" + tr[0];
+    $("tierDot").className = "dot " + tr[0];
+    setText($("tierSub"), tr[2]);
+    if ($("tierCard").dataset.tier !== tr[3]) $("tierCard").dataset.tier = tr[3];
     // status (colour AND text)
     const m = STATUS[st.status] || ["grey", ""];
     setText($("status"), st.status);
@@ -348,6 +371,7 @@
   $("axes").addEventListener("change", (e) => { S.showAxes = e.target.checked; });
   window.__ppg = S;                                            // handy for debugging in the console
   window.__ppgCol = COL;                                       // trace colours (read by the browser test)
+  window.__ppgUpdateCards = (st) => updateCards(st, true);     // lets the browser test inject a fake "stat" (W7 tiers)
   window.__ppgCharts = { ir: chIr, mov: chMov };               // read by the browser test (zero-line check)
   connect();
   requestAnimationFrame(frame);

@@ -3,7 +3,8 @@
    metric values 74 / 99 and the status word STABLE); Share Tech Mono (clean technical monospace, with
    clearly different C / O / B / 8 / 0 / 5 / S) for everything small: card titles, sub-texts, chip,
    graph titles and the canvas axis labels. Both have a monospace fallback.
-   Layout: left vertical sidebar (three metric cards: heart rate, SpO2, signal status) + right main
+   Layout: left vertical sidebar (FOUR compact cards, W7: 01 heart rate, 02 SpO2, 03 results status, 04 signal
+   status; all four fit 100vh with no scrolling) + right main
    panel (TWO stacked graphs: IR pulse about 65 % of the height, Motion / accelerometer about 35 %).
    The Red channel is still received and processed by the backend (SpO2) but is NOT plotted.
    No help button / dialog, no sampling-rate card (W4c).
@@ -40,6 +41,8 @@
   --green: #3ddc84;
   --red-s: #ff5252;
   --amber: #ffb020;
+  --yellow: #ffe14d;     /* W7 results status: INSUFFICIENT */
+  --orange: #ff7a1a;     /* W7 results status: DECREASED */
   --grey: #7b8794;
   --font-display: "VT323", "Cascadia Mono", Consolas, "Courier New", monospace;          /* header + big values */
   --font: "Share Tech Mono", "Cascadia Mono", Consolas, "Courier New", monospace;         /* all small text */
@@ -77,16 +80,31 @@ html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; background: 
 .card.c-hr { border-left-color: var(--red); }
 .card.c-spo2 { border-left-color: var(--ir); }
 .card.c-status { border-left-color: var(--amber); }
+/* W7 results-status card (03): colour per SpO2 tier, red pulse for LOW (88-91) and CRITICAL (< 88), i.e. below 92 %.
+   Visual only. Colour is always shown together with the tier word (never colour alone). */
+.card.c-results { border-left-color: var(--grey); }
+.card.c-results[data-tier="normal"] { border-left-color: var(--green); }
+.card.c-results[data-tier="insufficient"] { border-left-color: var(--yellow); }
+.card.c-results[data-tier="decreased"] { border-left-color: var(--orange); }
+.card.c-results[data-tier="low"] { border-left-color: var(--red-s); animation: tierPulseLow 1.6s ease-in-out infinite; }
+.card.c-results[data-tier="critical"] { border-left-color: var(--red-s); animation: tierPulseCritical .7s ease-in-out infinite; }
+@keyframes tierPulseLow {
+  0%, 100% { background: var(--panel); box-shadow: inset 0 0 0 0 rgba(255, 82, 82, 0); }
+  50% { background: #2a1214; box-shadow: inset 0 0 14px 1px rgba(255, 82, 82, .35); } }
+@keyframes tierPulseCritical {
+  0%, 100% { background: var(--panel); box-shadow: inset 0 0 0 0 rgba(255, 82, 82, 0); }
+  50% { background: #5a1418; box-shadow: inset 0 0 22px 4px rgba(255, 82, 82, .7); } }
 .card .label { font-family: var(--mono); font-size: clamp(12px, min(2.3vh, 1.35vw), 21px); line-height: 1.3; letter-spacing: .08em; text-transform: uppercase;
   color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .card .label i { font-style: normal; color: var(--amber); margin-right: 7px; }
 /* VT323 is a narrow face with small glyphs for its em size, so its sizes are about 1.6x the old ones */
-.card .value { font-family: var(--font-display); font-size: clamp(56px, min(12.5vh, 7vw), 150px); font-weight: 400; line-height: .95;
+/* W7: four compact cards share the sidebar height, so the values are smaller than with three cards */
+.card .value { font-family: var(--font-display); font-size: clamp(38px, min(8.6vh, 5.2vw), 110px); font-weight: 400; line-height: .95;
   white-space: nowrap; overflow: hidden; }
-.card .value.status { font-size: clamp(28px, min(6.2vh, 2.7vw), 48px); display: flex; align-items: center; gap: 10px; letter-spacing: .03em; line-height: 1; }
-.card .unit { font-family: var(--font); font-size: clamp(14px, min(2.7vh, 1.6vw), 26px); font-weight: 400; letter-spacing: .06em; color: var(--muted); margin-left: 10px; }
-.card .sub { font-size: clamp(12px, min(2.2vh, 1.3vw), 19px); line-height: 1.2; color: var(--muted); max-height: 3.6em; overflow: hidden;
-  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
+.card .value.status { font-size: clamp(24px, min(5.2vh, 2.5vw), 44px); display: flex; align-items: center; gap: 10px; letter-spacing: .03em; line-height: 1; }
+.card .unit { font-family: var(--font); font-size: clamp(14px, min(2.5vh, 1.5vw), 24px); font-weight: 400; letter-spacing: .06em; color: var(--muted); margin-left: 10px; }
+.card .sub { font-size: clamp(12px, min(2.2vh, 1.3vw), 19px); line-height: 1.2; color: var(--muted); max-height: 2.4em; overflow: hidden;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .value .grey-out, .grey-out { color: #566370 !important; }
 .warn { color: var(--amber); font-weight: 400; }
 .card .label .warn { font-weight: 400; margin-left: 4px; }
@@ -95,8 +113,11 @@ html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; background: 
 .dot.red { background: var(--red-s); box-shadow: 0 0 8px var(--red-s); }
 .dot.amber { background: var(--amber); box-shadow: 0 0 8px var(--amber); }
 .dot.grey { background: var(--grey); }
+.dot.yellow { background: var(--yellow); box-shadow: 0 0 8px var(--yellow); }
+.dot.orange { background: var(--orange); box-shadow: 0 0 8px var(--orange); }
 .t-green { color: var(--green); } .t-red { color: var(--red-s); }
 .t-amber { color: var(--amber); } .t-grey { color: var(--grey); }
+.t-yellow { color: var(--yellow); } .t-orange { color: var(--orange); }
 .card.c-hr .value > span:first-child, .card.c-spo2 .value > span:first-child { color: #fff; }
 
 button { font: inherit; font-family: var(--mono); font-size: 14px; letter-spacing: .04em; text-transform: uppercase;

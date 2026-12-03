@@ -21,8 +21,8 @@ MAX30102 + Onboard IMU                        web/server.py (FastAPI + dsp.py)
 
 | Path | Description |
 | :--- | :--- |
-| `firmware/ppg_logger/ppg_logger.ino` | Arduino firmware for Seeed XIAO nRF52840 Sense Plus (reads MAX30102 at ~104 Hz and onboard IMU at ~10 Hz; streams over BLE UART). |
-| `firmware/ppg_logger/oled_ui.h` | Non-blocking SSD1309 128×64 OLED driver displaying BPM, SpO2, and tiered oxygen alerts (`O2: NORMAL` to `DANGER: CRITICAL`). |
+| `ppg_logger/ppg_logger.ino` | Arduino firmware for Seeed XIAO nRF52840 Sense Plus (reads MAX30102 at ~104 Hz and onboard IMU at ~10 Hz; streams over BLE UART). |
+| `ppg_logger/oled_ui.h` | Non-blocking SSD1309 128×64 OLED driver displaying BPM, SpO2, and tiered oxygen alerts (`O2: NORMAL` to `DANGER: CRITICAL`). |
 | `web/server.py` | FastAPI backend receiving BLE telemetry, running real-time DSP, broadcasting WebSockets, and sending display updates back to the helmet. |
 | `web/dsp.py` | Real-time signal processing pipeline: adaptive sampling-rate estimator (`FsEstimator`), causal 2nd-order Butterworth bandpass (0.3–8.0 Hz), Savitzky-Golay display smoothing, Elgendi peak detector + beat tracker, and 3-layer motion/saturation rejection. |
 | `web/static/` | Browser frontend (`index.html`, `style.css`, JS, local fonts) for the `MINER/VITALS` live dashboard. |
@@ -71,7 +71,7 @@ Open **`http://localhost:8000`** in Chrome. *(To test motion artifact rejection,
 1. **Board:** Install **Seeed nRF52 Boards** (not mbed-enabled) and select **Seeed XIAO nRF52840 Sense**.
 2. **Libraries:** Install `SparkFun MAX3010x Pulse and Proximity Sensor Library`, `Seeed Arduino LSM6DS3`, and `U8g2`.
 3. **I2C Wiring (Shared Bus):** Both the MAX30102 (`0x57`) and SSD1309 OLED (`0x3C`) connect in parallel to `3V3`, `GND`, `D4` (SDA), and `D5` (SCL).
-4. Open `firmware/ppg_logger/ppg_logger.ino` (keeping `oled_ui.h` in the same folder) and click **Upload**.
+4. Open `ppg_logger/ppg_logger.ino` (keeping `oled_ui.h` in the same folder) and click **Upload**.
 
 ---
 
